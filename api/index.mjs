@@ -1,6 +1,6 @@
 /* HT旅の予約・管理のサーバー（Vercel）。/api/data /api/book /api/bk /api/pay /api/photo /api/chat /api/talk /api/call /api/admin */
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { ask, chatAdmin, chatPublic, chats, ticket } from '../lib/chat.mjs';
+import { ask, chatAdmin, chatPublic, chats, dropDemoChats, seedChats, ticket } from '../lib/chat.mjs';
 import { demoBookings } from '../lib/demo.mjs';
 import { DEF } from '../lib/defaults.mjs';
 import { K, cmd, limit, locked } from '../lib/store.mjs';
@@ -67,6 +67,7 @@ const VIA = ['電話', 'メール', 'LINE', 'WeChat', 'WhatsApp'];
 
 /* デモ予約：最初の1回だけ、2027年1月31日まで半分くらい埋める。管理画面の「設定」でまとめて消せる */
 const seed = async () => {
+  await seedChats();
   if (!(await cmd('SET', K.demo, '1', 'NX'))) return false;
   try {
     await locked(async () => {
@@ -221,7 +222,7 @@ async function admin(req, b, ip) {
     return json({ u: '/api/photo?id=' + id });
   }
   if (b.a === 'demodel') {
-    return json({ n: await locked(async () => { const l = (await allBk()).filter((x) => x.src === 'demo'); if (l.length) { await cmd('HDEL', K.bk, ...l.map((x) => x.id)); await remake(); } return l.length; }) });
+    return json({ c: await dropDemoChats(), n: await locked(async () => { const l = (await allBk()).filter((x) => x.src === 'demo'); if (l.length) { await cmd('HDEL', K.bk, ...l.map((x) => x.id)); await remake(); } return l.length; }) });
   }
   if (['chats', 'chat', 'reply', 'flag', 'toai', 'chdel'].includes(b.a)) return json(await chatAdmin(b, Bad));
   if (b.a === 'pass') {
