@@ -230,6 +230,93 @@ const calc=()=>{const I=LI(),C=$('useCar').checked,H=$('useHaru').checked,c=CARS
  msg=mk(I)+(I?'\n\n――――――――――\n'+mk(0):'');
  if(!g('nm').trim())err.push(['nm',K.e4[I]]);if(!g('tel').trim())err.push(['tel',K.e5[I]($('tell').textContent)]);
  cancelAnimationFrame(raf);const from=shown,t0=performance.now(),st=x=>{const k=calm?1:Math.min(1,Math.max(0,(x-t0)/500));shown=Math.round(from+(sum-from)*(1-(1-k)**3));$('sum').innerHTML=shown.toLocaleString('ja-JP')+`<small>${tt('円')}</small>`;if(k<1)raf=requestAnimationFrame(st)};st(t0+(calm?500:0));if(!calm)raf=requestAnimationFrame(st)};
+/* ===== さわり心地の部品（管理画面と同じもの） ===== */
+/* さわり心地の部品：ばねの動き・下から出る画面・月の横スワイプ
+   考え方は Apple の講演「Designing Fluid Interfaces」と、それをまとめた emilkowalski/skills の apple-design（MIT）を参考にした */
+const slow = matchMedia('(prefers-reduced-motion:reduce)');
+/* ばね：今の位置と速さから動き出すので、途中でつかんでも、向きを変えても、とぎれない */
+const spring = ({ x, v = 0, to, damping = 1, response = 0.35, on, done }) => {
+  const w = (2 * Math.PI) / response, k = w * w, c = 2 * damping * w; let t0 = 0, id = 0;
+  const s = { x, v, to, stop: () => { cancelAnimationFrame(id); s.off = 1; } };
+  const step = (t) => {
+    if (s.off) return;
+    let dt = t0 ? Math.min(0.1, (t - t0) / 1000) : 1 / 60; t0 = t;
+    for (; dt > 0; dt -= 1 / 240) { const h = Math.min(dt, 1 / 240); s.v += (-k * (s.x - s.to) - c * s.v) * h; s.x += s.v * h; }
+    if (Math.abs(s.x - s.to) < 0.4 && Math.abs(s.v) < 12) { s.x = s.to; s.off = 1; on(s.x); done?.(); return; }
+    on(s.x); id = requestAnimationFrame(step);
+  };
+  id = requestAnimationFrame(step);
+  return s;
+};
+/* 端をこえたら、引くほど重くなる */
+const rubber = (d, size) => (d * size * 0.55) / (size + 0.55 * Math.abs(d));
+/* 指を離した勢いで、どこまで進むか */
+const project = (v) => ((v / 1000) * 0.998) / 0.002;
+/* 直前0.1秒の動きから速さを出す */
+const tracker = () => { const h = []; return { add: (p) => { const t = performance.now(); h.push([t, p]); while (h.length > 2 && t - h[0][0] > 100) h.shift(); }, get: () => { const a = h[0], b = h.at(-1); return !a || b[0] - a[0] < 5 || performance.now() - b[0] > 80 ? 0 : ((b[1] - a[1]) / (b[0] - a[0])) * 1000; } }; };
+
+/* ---------- 下から出る画面（パソコンでは真ん中に出る） ---------- */
+const sheet = (d, canClose, o = {}) => {
+  const O = { head: '.dh', body: '.db', wide: 900, up: () => d.showModal(), down: () => d.close(), is: () => d.open, ...o };
+  let y = 0, sp = null, open = false;
+  const H = () => d.offsetHeight || 1, wide = () => innerWidth >= O.wide;
+  const put = (v) => { y = v; const q = Math.max(0, Math.min(1, v / H())); d.style.setProperty('--dim', 1 - q); if (slow.matches) d.style.opacity = 1 - q; else if (wide()) { d.style.opacity = 1 - q; d.style.transform = `scale(${1 - (O.shrink || 0.05) * q})`; } else { d.style.opacity = ''; d.style.transform = v ? `translateY(${v}px)` : ''; } };
+  const fin = () => { sp?.stop(); sp = null; if (!open) { O.down(); clear(); } };
+  /* 閉じるときは、画面の外に出た時点で終わりにする（次の操作を待たせない） */
+  const go = (to, v = 0, flick) => { sp?.stop(); sp = spring({ x: y, v, to, damping: flick ? 0.82 : 1, response: open ? 0.32 : 0.26, on: (n) => { put(n); if (!open && n >= H() * 0.97) fin(); }, done: fin }); };
+  const clear = () => { y = 0; d.style.transform = d.style.opacity = ''; d.style.removeProperty('--dim'); };
+  const api = {
+    show: () => { if (!O.is()) { O.up(); put(H()); } if (!open) { open = true; go(0); } },
+    shut: (v = 0) => { if (!O.is() || !open) return; open = false; go(H(), v); },
+    ask: (v = 0) => { if (canClose()) api.shut(v); else go(0, 0); },
+    kill: () => { sp?.stop(); sp = null; open = false; if (O.is()) O.down(); clear(); },
+    get on() { return open; },
+  };
+  /* 見出しか、いちばん上まで戻した中身を、下に引いて閉じる */
+  let s = null;
+  d.addEventListener('touchstart', (e) => { if (wide() || slow.matches || e.touches.length > 1) { s = null; return; } const t = e.touches[0], b = e.target.closest?.(O.body); s = { x0: t.clientX, y0: t.clientY, from: y, b, head: !!e.target.closest?.(O.head), on: false, tr: tracker() }; if (sp && (s.head || open)) { sp.stop(); sp = null; s.from = y; s.held = 1; } }, { passive: true });
+  d.addEventListener('touchmove', (e) => {
+    if (!s) return; const t = e.touches[0], dx = t.clientX - s.x0, dy = t.clientY - s.y0;
+    if (!s.on) {
+      if (s.head || s.held) { if (Math.abs(dy) < 6) return; } else if (!(s.b && s.b.scrollTop <= 0 && dy > 0 && dy > Math.abs(dx) && !e.target.closest('textarea,select'))) { s = null; return; }
+      s.on = true; s.y0 = t.clientY;
+      if (s.b && document.activeElement !== document.body) document.activeElement.blur?.();
+    }
+    if (e.cancelable) e.preventDefault();
+    const v = s.from + t.clientY - s.y0; s.tr.add(t.clientY); put(v < 0 ? rubber(v, H()) : v);
+  }, { passive: false });
+  const end = () => { if (!s) return; const { on, held, tr } = s; s = null; if (!on) { if (held) go(open ? 0 : H()); return; } const v = tr.get(); if (y + project(v) > H() * 0.33) { open = true; api.ask(v); } else { open = true; go(0, v, Math.abs(v) > 200); } };
+  d.addEventListener('touchend', end); d.addEventListener('touchcancel', end);
+  d.addEventListener('cancel', (e) => { e.preventDefault(); api.ask(); });
+  return api;
+};
+
+/* ---------- 月を横にスワイプ。前・今・次の3か月を並べておき、指にそのままついてくる ---------- */
+const pager = (box, { html, can, moved }) => {
+  const tr = box.firstElementChild; let x = 0, sp = null, s = null, drag = false;
+  const W = () => box.clientWidth || 1, put = (v) => { x = v; tr.style.transform = `translateX(${v - W()}px)`; };
+  const mark = () => [...tr.children].forEach((c, i) => (c.inert = i !== 1));
+  const fill = () => { tr.innerHTML = [-1, 0, 1].map(html).join(''); mark(); put(0); };
+  /* 並びを1か月ずらす（見えている月は作り直さないので、指が外れない） */
+  const commit = (n) => { moved(n); if (n > 0) { tr.firstElementChild.remove(); tr.insertAdjacentHTML('beforeend', html(1)); } else { tr.lastElementChild.remove(); tr.insertAdjacentHTML('afterbegin', html(-1)); } mark(); put(x + n * W()); };
+  const go = (n, v = 0) => { sp?.stop(); if (slow.matches) { sp = null; if (n) { commit(n); put(0); } return; } sp = spring({ x, v, to: -n * W(), damping: Math.abs(v) > 200 && !n ? 0.85 : 1, response: 0.35, on: put, done: () => { sp = null; if (n) { commit(n); put(0); } } }); sp.n = n; };
+  const settle = () => { if (sp) { const n = sp.n; sp.stop(); sp = null; if (n) commit(n); } };
+  box.addEventListener('touchstart', (e) => { drag = false; if (e.touches.length > 1) { s = null; return; } const t = e.touches[0]; const was = !!sp; settle(); s = { x0: t.clientX, y0: t.clientY, from: x, on: was, tr: tracker() }; }, { passive: true });
+  box.addEventListener('touchmove', (e) => {
+    if (!s) return; const t = e.touches[0], dx = t.clientX - s.x0, dy = t.clientY - s.y0;
+    if (!s.on) { if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { s = null; return; } if (Math.abs(dx) < 10) return; s.on = true; s.x0 = t.clientX; }
+    drag = true; if (e.cancelable) e.preventDefault(); s.tr.add(t.clientX);
+    let v = s.from + t.clientX - s.x0; const n = v < 0 ? 1 : -1; if (!can(n)) v = rubber(v, W()); put(Math.max(-W(), Math.min(W(), v)));
+  }, { passive: false });
+  const end = () => { if (!s) return; const { on, tr: k } = s; s = null; if (!on) return; const v = k.get(), p = x + project(v); let n = p < -W() / 2 ? 1 : p > W() / 2 ? -1 : 0; if (n && (!can(n) || n * x > 0)) n = 0; go(n, v); };
+  box.addEventListener('touchend', end); box.addEventListener('touchcancel', end);
+  box.addEventListener('click', (e) => { if (drag) { e.stopPropagation(); e.preventDefault(); drag = false; } }, true);
+  const ro = new ResizeObserver(() => { if (!box.isConnected) return ro.disconnect(); if (!sp && !s) put(0); }); ro.observe(box);
+  fill();
+  return { go: (n) => { settle(); if (can(n)) go(n); else if (x) go(0); } };
+};
+/* iPhoneで、押した瞬間の見た目の変化を出すために必要 */
+document.addEventListener('touchstart', () => {}, { passive: true });
 /* ===== 空きカレンダー ===== */
 const FD=dadd(TD,CFG.set.lead??1),AK={i:'haru',m:dadd(FD,6).slice(0,7),a:'',z:''},addM=(m,n)=>{const[y,k]=m.split('-').map(Number),t=y*12+k-1+n;return`${Math.floor(t/12)}-${String(t%12+1).padStart(2,'0')}`},LAST=dadd(TD,CFG.set.open||365),isH=()=>AK.i=='haru',ny=n=>n.toLocaleString('ja-JP');
 const lf=d=>LIVE?leftOf(CFG,OV,USE,AK.i,d):1,pr=d=>isH()?haruDay(CFG,OV,d):carDay(CARS.find(c=>c.id==AK.i),OV,d).d1;
@@ -238,12 +325,12 @@ const canZ=d=>AK.a&&!AK.z&&(isH()?d>AK.a&&free(AK.a,dadd(d,-1)):d>=AK.a&&free(AK
 const month=(m,k)=>{const I=LI(),f=m+'-01',[y,n]=m.split('-').map(Number),end=dadd(addM(m,1)+'-01',-1);let h=`<div><div class="akn">${k?'<i></i>':`<button type="button" data-mv="-1" aria-label="${tt('前の月')}"${m<=FD.slice(0,7)?' disabled':''}>‹</button>`}<b>${K.ym[I](y,n)}</b>${k==0&&innerWidth>820?'<i></i>':`<button type="button" data-mv="1" aria-label="${tt('次の月')}"${m>=LAST.slice(0,7)?' disabled':''}>›</button>`}</div><div class="akg">${[...K.dw[I]].map((w,i)=>`<span class="d${i}">${w}</span>`).join('')}`;
 for(let i=ddow(f);i--;)h+='<i></i>';for(let d=f;d<=end;d=dadd(d,1)){const w=ddow(d),out=d<FD||d>LAST,l=out?0:lf(d),z=!out&&canZ(d),one=!isH()&&l==1&&stockOf(CFG,OV,AK.i,d)>1,c=[l<1&&'x',one&&'lo',d==AK.a||d==AK.z?'e':AK.z&&d>AK.a&&d<AK.z&&'r'].filter(Boolean).join(' '),st=out?'':l<1?'×':one?'△':'○';
 h+=`<button type="button" data-d="${d}" class="${c}"${out||l<1&&!z?' disabled':''} aria-label="${K.date[I](d)} ${out?'':tt(l<1?'空きなし':one?'残り1台':'空きあり')} ${out||l<1?'':K.yen[I](ny(pr(d)))}"><b class="${isHoliday(d)?'d0':'d'+w}"${d==AK.a||d==AK.z?' style="color:#fff"':''}>${+d.slice(8)}</b>${LIVE?`<em>${st||'−'}</em>`:''}<small>${out||l<1?'&nbsp;':ny(pr(d))}</small></button>`}return h+'</div></div>'};
-const akDraw=()=>{const I=LI(),H=isH()?1:0,y=v=>K.yen[I](ny(v));$('ak1').innerHTML=[['haru','民泊HARU'],...CARS.map(c=>[c.id,c.n])].map(([i,n])=>`<button type="button" data-it="${i}" aria-pressed="${i==AK.i}">${esc(tt(n))}</button>`).join('');
-$('akm').innerHTML=month(AK.m,0)+month(addM(AK.m,1),1);$('akl').innerHTML=(LIVE?`<span><b>○</b>${tt('空きあり')}</span>${CARS.some(c=>c.stock>1)?`<span><b style="color:#c25a00">△</b>${tt('残り1台')}</span>`:''}<span><b style="color:#7a8892">×</b>${tt('空きなし')}</span>`:`<span>${tt('今は空き状況を取得できません。料金の目安だけを表示しています。')}</span>`)+`<span>${K.cn[I][H]}${I<2?'（':' ('}${tt('円').trim()}${I<2?'）':')'}</span>${H?`<span>${K.clx[I]}</span>`:''}`;
+let PG=null;const akDraw=()=>{const I=LI(),H=isH()?1:0,y=v=>K.yen[I](ny(v));$('ak1').innerHTML=[['haru','民泊HARU'],...CARS.map(c=>[c.id,c.n])].map(([i,n])=>`<button type="button" data-it="${i}" aria-pressed="${i==AK.i}">${esc(tt(n))}</button>`).join('');
+if(innerWidth>820){PG=null;$('akm').innerHTML=month(AK.m,0)+month(addM(AK.m,1),1)}else{$('akm').innerHTML='<div class="cw"><div class="cx"></div></div>';PG=pager($('akm').firstChild,{html:n=>month(addM(AK.m,n),0),can:n=>{const m=addM(AK.m,n);return m>=FD.slice(0,7)&&m<=LAST.slice(0,7)},moved:n=>AK.m=addM(AK.m,n)})}$('akl').innerHTML=(LIVE?`<span><b>○</b>${tt('空きあり')}</span>${CARS.some(c=>c.stock>1)?`<span><b style="color:#c25a00">△</b>${tt('残り1台')}</span>`:''}<span><b style="color:#7a8892">×</b>${tt('空きなし')}</span>`:`<span>${tt('今は空き状況を取得できません。料金の目安だけを表示しています。')}</span>`)+`<span>${K.cn[I][H]}${I<2?'（':' ('}${tt('円').trim()}${I<2?'）':')'}</span>${H?`<span>${K.clx[I]}</span>`:''}`;
 let t;if(AK.a&&AK.z){const q=H?haruQuote(CFG,OV,{ci:AK.a,co:AK.z}).sum:carQuote(CFG,OV,{id:AK.i,d1:AK.a,t1:$('t1h').value,d2:AK.z,t2:AK.a==AK.z?'18:00':$('t2h').value,opts:[]}).sum;t=`<p>${K.date[I](AK.a)} → ${K.date[I](AK.z)}${H?I==2?', ':'・':''}${H?K.nt[I](dnum(AK.z)-dnum(AK.a)).replace(/^泊数：|^晚数：/,''):''}<strong>${y(q)}</strong></p><button type="button" class="rs2" data-rs="1">${tt('選び直す')}</button><button type="button" class="btn" data-go="1"><span>${tt('この日程で申し込む')}</span><i></i></button>`}else t=`<p>${AK.a?K.date[I](AK.a)+' → ':''}${K[AK.a?'pk2':'pk1'][I][1-(1-H)]}</p>${AK.a?`<button type="button" class="rs2" data-rs="1">${tt('選び直す')}</button>`:''}`;$('akb').innerHTML=t};
 const akSet=i=>{AK.i=i;AK.a=AK.z='';akDraw()};let carT=0;$('useCar').addEventListener('change',()=>carT=1);
-$('aki').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;if(d.it)return akSet(d.it);if(d.mv)AK.m=addM(AK.m,+d.mv);else if(d.rs)AK.a=AK.z='';else if(d.d){if(canZ(d.d))AK.z=d.d;else{if(lf(d.d)<1)return;AK.a=d.d;AK.z=''}}else if(d.go){if(isH()){$('useHaru').checked=true;if(!carT)$('useCar').checked=false;own=1;$('ci').value=AK.a;$('co').value=AK.z}else{carT=1;$('useCar').checked=true;$('car'+CARS.findIndex(c=>c.id==AK.i)).checked=true;$('d1').value=AK.a;$('d2').value=AK.z;if(AK.a==AK.z)$('t2h').value='18:00'}clr();$('fm').dispatchEvent(new Event('change'));$('yoyaku').scrollIntoView({behavior:calm?'auto':'smooth'});return}
-const f=d.d;akDraw();if(f)document.querySelector(`#akm [data-d="${f}"]`)?.focus({preventScroll:true})};
+$('aki').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;if(d.it)return akSet(d.it);if(d.mv&&PG)return PG.go(+d.mv);if(d.mv)AK.m=addM(AK.m,+d.mv);else if(d.rs)AK.a=AK.z='';else if(d.d){if(canZ(d.d))AK.z=d.d;else{if(lf(d.d)<1)return;AK.a=d.d;AK.z=''}}else if(d.go){if(isH()){$('useHaru').checked=true;if(!carT)$('useCar').checked=false;own=1;$('ci').value=AK.a;$('co').value=AK.z}else{carT=1;$('useCar').checked=true;$('car'+CARS.findIndex(c=>c.id==AK.i)).checked=true;$('d1').value=AK.a;$('d2').value=AK.z;if(AK.a==AK.z)$('t2h').value='18:00'}clr();$('fm').dispatchEvent(new Event('change'));$('yoyaku').scrollIntoView({behavior:calm?'auto':'smooth'});return}
+const f=d.d;akDraw();if(f)document.querySelector(`#akm :not([inert])>.akg [data-d="${f}"]`)?.focus({preventScroll:true})};
 document.addEventListener('click',e=>{const a=e.target.closest('[data-cal]');if(a)akSet(a.dataset.cal)});{let w=innerWidth>820;addEventListener('resize',()=>{if(w!=innerWidth>820){w=!w;akDraw()}})}
 /* ===== 予約を送る（支払い方法を選ぶ） ===== */
 const paySet=()=>{const on=LIVE&&(CFG.set.online||CFG.set.cash);$('py').hidden=!on;$('dn1').hidden=on;$('pe').textContent='';if(!on){$('dt1').open=true;return}$('dt1').open=false;const no=Object.values(needAsk(CFG,ORD)).some(Boolean);$('po').hidden=!CFG.set.online;$('pc').hidden=!CFG.set.cash;$('po').disabled=no;$('pn').textContent=no&&CFG.set.online?K.na[LI()]:''};
@@ -254,8 +341,8 @@ const copy=async t=>{try{await navigator.clipboard.writeText(t);return 1}catch{r
 const clr=()=>{$('er').textContent='';document.querySelectorAll('#yoyaku .bad').forEach(e=>e.classList.remove('bad'))};$('fm').addEventListener('input',clr);
 document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{const[i,d]=b.dataset.s.split(','),e=$(i);e.value=Math.min(+e.max,Math.max(+e.min,(+e.value||0)+ +d));e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))});
 $('go1').onclick=()=>{calc();clr();if(err.length){$('er').textContent=err[0][1];const e=$(err[0][0]);e.classList.add('bad');e.focus({preventScroll:true});e.scrollIntoView({block:'center',behavior:calm?'auto':'smooth'});return}
- $('dm').textContent=msg;$('cm').textContent=tt('LINEとWeChatは、内容をコピーしてから開きます。トーク画面に貼り付けて送ってください。');$('sm').href='mailto:travelht02@gmail.com?subject='+encodeURIComponent(K.subj[LI()])+'&body='+encodeURIComponent(msg.replace(/\n/g,'\r\n'));$('sw').href='https://wa.me/817085332707?text='+encodeURIComponent(msg);paySet();$('dg').showModal();$('dg').scrollTop=0};
-$('dx').onclick=()=>$('dg').close();$('dg').onclick=e=>e.target==$('dg')&&$('dg').close();
+ $('dm').textContent=msg;$('cm').textContent=tt('LINEとWeChatは、内容をコピーしてから開きます。トーク画面に貼り付けて送ってください。');$('sm').href='mailto:travelht02@gmail.com?subject='+encodeURIComponent(K.subj[LI()])+'&body='+encodeURIComponent(msg.replace(/\n/g,'\r\n'));$('sw').href='https://wa.me/817085332707?text='+encodeURIComponent(msg);paySet();SH.show();document.querySelector('#dg .db').scrollTop=0};
+const SH=sheet($('dg'),()=>1,{wide:701});$('dx').onclick=()=>SH.ask();$('dg').onclick=e=>e.target==$('dg')&&SH.ask();
 const say=(ok,t)=>$('cm').textContent=ok?tt(t):tt('自動でコピーできませんでした。上の内容を長押しでコピーして、貼り付けて送ってください。');
 $('sl').addEventListener('click',()=>copy(msg).then(ok=>say(ok,'内容をコピーしました。LINE（ID：httabi）のトークに貼り付けて送ってください。')));$('sx').onclick=()=>copy(msg).then(ok=>say(ok,'内容をコピーしました。WeChatで ID「ht_tabi」を検索して、貼り付けて送ってください。'));$('sm').addEventListener('click',()=>$('cm').textContent=tt('メールが開かないときは、内容をコピーして travelht02@gmail.com へ送ってください。'));
 document.addEventListener('click',e=>{const a=e.target.closest('[data-car],[data-haru]');if(!a)return;if(a.dataset.car){$('useCar').checked=true;$('car'+a.dataset.car).checked=true}else $('useHaru').checked=true;$('fm').dispatchEvent(new Event('change'))});
@@ -318,7 +405,8 @@ if(bad){w.removeAttribute('aria-label');w.textContent=tt(bad)}busy=0;$('cs1').di
 const send=q=>(q=q.trim())&&work('chat',{q},q),staff=b=>work('call',b||{});$('cst').onclick=()=>staff();document.addEventListener('visibilitychange',()=>!document.hidden&&ACT&&pull());if(CH&&self.HT_SITE)setTimeout(pull,3000);
 const tip=o=>$('ct').classList.toggle('on',!!o);
 const fitChat=()=>{const v=self.visualViewport,x=$('cx');if($('cx').hidden||!v||innerWidth>700){x.style.bottom=x.style.height='';return}const kb=innerHeight-v.height-v.offsetTop;if(kb>80){x.style.bottom=kb+6+'px';x.style.height=Math.min(660,v.height-14)+'px'}else x.style.bottom=x.style.height=''};
-const chatOpen=o=>{$('cx').hidden=!o;$('cw').classList.toggle('off',!!o);$('cb').setAttribute('aria-expanded',!!o);tip(0);if(o){$('ct').textContent=tt('なんでも聞いてね！');$('cw').classList.remove('new');if(CH){CH.s=LOG.length;keepCh()}opened=1;hello();if(CH)pull();if(innerWidth>700)$('cq').focus();else $('cz').focus({preventScroll:true})}else if($('cx').contains(document.activeElement)||document.activeElement==document.body)$('cb').focus({preventScroll:true});fitChat()};
+const CS=sheet($('cx'),()=>1,{head:'.xh',body:'#clg',wide:701,shrink:.55,is:()=>!$('cx').hidden,up:()=>$('cx').hidden=false,down:()=>{$('cx').hidden=true;$('cw').classList.remove('off');fitChat()}});
+const chatOpen=o=>{$('cb').setAttribute('aria-expanded',!!o);tip(0);if(o){$('cw').classList.add('off');CS.show();$('ct').textContent=tt('なんでも聞いてね！');$('cw').classList.remove('new');if(CH){CH.s=LOG.length;keepCh()}opened=1;hello();if(CH)pull();if(innerWidth>700)$('cq').focus({preventScroll:true});else $('cz').focus({preventScroll:true})}else{const f=$('cx').contains(document.activeElement)||document.activeElement==document.body;$('cw').classList.remove('off');CS.shut();if(f)$('cb').focus({preventScroll:true})}fitChat()};
 $('cb').onclick=()=>chatOpen(1);$('cz').onclick=()=>chatOpen(0);$('cf').onsubmit=e=>{e.preventDefault();if(busy)return;const v=$('cq').value;$('cq').value='';send(v)};addEventListener('keydown',e=>e.key=='Escape'&&!$('cx').hidden&&chatOpen(0));
 if(self.visualViewport){visualViewport.addEventListener('resize',fitChat);visualViewport.addEventListener('scroll',fitChat)}
 /* 申し込みフォームに入力している間は、じゃまにならないように隠れる */

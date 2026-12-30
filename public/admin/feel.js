@@ -23,24 +23,25 @@ const project = (v) => ((v / 1000) * 0.998) / 0.002;
 const tracker = () => { const h = []; return { add: (p) => { const t = performance.now(); h.push([t, p]); while (h.length > 2 && t - h[0][0] > 100) h.shift(); }, get: () => { const a = h[0], b = h.at(-1); return !a || b[0] - a[0] < 5 || performance.now() - b[0] > 80 ? 0 : ((b[1] - a[1]) / (b[0] - a[0])) * 1000; } }; };
 
 /* ---------- 下から出る画面（パソコンでは真ん中に出る） ---------- */
-export const sheet = (d, canClose) => {
+export const sheet = (d, canClose, o = {}) => {
+  const O = { head: '.dh', body: '.db', wide: 900, up: () => d.showModal(), down: () => d.close(), is: () => d.open, ...o };
   let y = 0, sp = null, open = false;
-  const H = () => d.offsetHeight || 1, wide = () => innerWidth >= 900;
-  const put = (v) => { y = v; const q = Math.max(0, Math.min(1, v / H())); d.style.setProperty('--dim', 1 - q); if (slow.matches) d.style.opacity = 1 - q; else if (wide()) { d.style.opacity = 1 - q; d.style.transform = `scale(${1 - 0.05 * q})`; } else { d.style.opacity = ''; d.style.transform = v ? `translateY(${v}px)` : ''; } };
-  const fin = () => { sp?.stop(); sp = null; if (!open) { d.close(); clear(); } };
+  const H = () => d.offsetHeight || 1, wide = () => innerWidth >= O.wide;
+  const put = (v) => { y = v; const q = Math.max(0, Math.min(1, v / H())); d.style.setProperty('--dim', 1 - q); if (slow.matches) d.style.opacity = 1 - q; else if (wide()) { d.style.opacity = 1 - q; d.style.transform = `scale(${1 - (O.shrink || 0.05) * q})`; } else { d.style.opacity = ''; d.style.transform = v ? `translateY(${v}px)` : ''; } };
+  const fin = () => { sp?.stop(); sp = null; if (!open) { O.down(); clear(); } };
   /* 閉じるときは、画面の外に出た時点で終わりにする（次の操作を待たせない） */
   const go = (to, v = 0, flick) => { sp?.stop(); sp = spring({ x: y, v, to, damping: flick ? 0.82 : 1, response: open ? 0.32 : 0.26, on: (n) => { put(n); if (!open && n >= H() * 0.97) fin(); }, done: fin }); };
   const clear = () => { y = 0; d.style.transform = d.style.opacity = ''; d.style.removeProperty('--dim'); };
   const api = {
-    show: () => { if (!d.open) { d.showModal(); put(H()); } if (!open) { open = true; go(0); } },
-    shut: (v = 0) => { if (!d.open || !open) return; open = false; go(H(), v); },
+    show: () => { if (!O.is()) { O.up(); put(H()); } if (!open) { open = true; go(0); } },
+    shut: (v = 0) => { if (!O.is() || !open) return; open = false; go(H(), v); },
     ask: (v = 0) => { if (canClose()) api.shut(v); else go(0, 0); },
-    kill: () => { sp?.stop(); sp = null; open = false; if (d.open) d.close(); clear(); },
+    kill: () => { sp?.stop(); sp = null; open = false; if (O.is()) O.down(); clear(); },
     get on() { return open; },
   };
   /* 見出しか、いちばん上まで戻した中身を、下に引いて閉じる */
   let s = null;
-  d.addEventListener('touchstart', (e) => { if (wide() || slow.matches || e.touches.length > 1) { s = null; return; } const t = e.touches[0], b = e.target.closest?.('.db'); s = { x0: t.clientX, y0: t.clientY, from: y, b, head: !!e.target.closest?.('.dh'), on: false, tr: tracker() }; if (sp && (s.head || open)) { sp.stop(); sp = null; s.from = y; s.held = 1; } }, { passive: true });
+  d.addEventListener('touchstart', (e) => { if (wide() || slow.matches || e.touches.length > 1) { s = null; return; } const t = e.touches[0], b = e.target.closest?.(O.body); s = { x0: t.clientX, y0: t.clientY, from: y, b, head: !!e.target.closest?.(O.head), on: false, tr: tracker() }; if (sp && (s.head || open)) { sp.stop(); sp = null; s.from = y; s.held = 1; } }, { passive: true });
   d.addEventListener('touchmove', (e) => {
     if (!s) return; const t = e.touches[0], dx = t.clientX - s.x0, dy = t.clientY - s.y0;
     if (!s.on) {
@@ -51,7 +52,7 @@ export const sheet = (d, canClose) => {
     if (e.cancelable) e.preventDefault();
     const v = s.from + t.clientY - s.y0; s.tr.add(t.clientY); put(v < 0 ? rubber(v, H()) : v);
   }, { passive: false });
-  const end = () => { if (!s) return; const { on, held, tr } = s; s = null; if (!on) { if (held) go(open ? 0 : H()); return; } const v = tr.get(); if (y + project(v) > H() / 2) { open = true; api.ask(v); } else { open = true; go(0, v, Math.abs(v) > 200); } };
+  const end = () => { if (!s) return; const { on, held, tr } = s; s = null; if (!on) { if (held) go(open ? 0 : H()); return; } const v = tr.get(); if (y + project(v) > H() * 0.33) { open = true; api.ask(v); } else { open = true; go(0, v, Math.abs(v) > 200); } };
   d.addEventListener('touchend', end); d.addEventListener('touchcancel', end);
   d.addEventListener('cancel', (e) => { e.preventDefault(); api.ask(); });
   return api;
