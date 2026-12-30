@@ -1,5 +1,6 @@
 /* HT旅 管理画面 */
 import { carDay, carHours, carQuote, dadd, ddow, dnum, haruDay, haruQuote, isHoliday, leftOf, stockOf } from '/rules.js';
+import { pager, sheet } from '/admin/feel.js';
 const $ = (i) => document.getElementById(i), esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt()};`), num = (n) => Number(n || 0).toLocaleString('ja-JP'), yen = (n) => num(n) + '円', W = '日月火水木金土', jd = (s) => `${+s.slice(5, 7)}/${+s.slice(8)}（${W[ddow(s)]}）`;
 let S = null, tab = 'yo', ui = { v: 'tl', from: '', flt: 'next', it: 'haru', m: '', sel: new Set() }, dirty = null;
 const ST = { hold: '決済待ち', late: '期限切れ', request: '要確認', ok: '確定', done: '完了', cancel: 'キャンセル' };
@@ -13,7 +14,7 @@ const api = async (a, b = {}) => {
   let x, j;
   try { x = await fetch('/api/admin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ a, ...b }) }); j = await x.json(); } catch { throw { e: 'net', m: '通信できませんでした。電波を確認して、もう一度押してください。' }; }
   if (x.ok) return j;
-  if (j.e === 'auth') { S = null; if ($('dg').open) $('dg').close(); login(); }
+  if (j.e === 'auth') { S = null; SH.kill(); login(); }
   throw { ...j, m: MSG[j.e] || 'うまくいきませんでした。もう一度押してください。' };
 };
 /* 押している間は二度押しできないようにする */
@@ -39,8 +40,10 @@ function draw() {
 }
 const badge = () => { for (const [k, n] of [['yo', S.bk.filter((b) => st(b) === 'request').length], ['ct', S.ch.filter((c) => c.flag).length]]) { const b = document.querySelector(`[data-tab=${k}]`); b?.querySelector('i')?.remove(); if (n) b?.insertAdjacentHTML('beforeend', `<i aria-label="要対応${n}件">${n}</i>`); } };
 const V = {};
-const view = () => { $('mn').innerHTML = V[tab](); };
+const view = () => { $('mn').innerHTML = V[tab](); V[tab].after?.(); };
 const go = (t) => { if (dirty && !confirm('保存していない変更があります。保存せずに移動しますか？')) return; dirty = null; tab = t; ui.sel.clear(); draw(); scrollTo(0, 0); };
+/* 下から出る画面。書きかけがあるときは、閉じる前に確かめる */
+let typed = false; const SH = sheet($('dg'), () => !typed || confirm('書きかけの内容があります。保存せずに閉じますか？'));
 addEventListener('beforeunload', (e) => dirty && e.preventDefault());
 
 /* ---------- 予約 ---------- */
@@ -70,7 +73,7 @@ const list = () => {
 };
 
 /* 予約の詳細 */
-const dlg = (title, body, foot = '') => { const d = $('dg'); d.innerHTML = `<div class="dh"><b>${title}</b><button data-x="close" aria-label="閉じる">×</button></div><div class="db">${body}</div>${foot ? `<div class="df">${foot}</div>` : ''}`; if (!d.open) d.showModal(); d.querySelector('.db').scrollTop = 0; };
+const dlg = (title, body, foot = '') => { const d = $('dg'); d.innerHTML = `<div class="dh"><i></i><b>${title}</b><button data-x="close" aria-label="閉じる">×</button></div><div class="db">${body}</div>${foot ? `<div class="df">${foot}</div>` : ''}`; typed = false; SH.show(); d.querySelector('.db').scrollTop = 0; };
 const row = (a, b) => `<div><dt>${a}</dt><dd>${b}</dd></div>`;
 const tel = (b) => { const t = esc(b.tel), n = b.tel.replace(/[^\d+]/g, ''); return b.via === '電話' && n.length > 6 ? `<a href="tel:${n}">${t}</a>` : b.via === 'メール' && /^[^\s@?&]+@[^\s@?&]+$/.test(b.tel) ? `<a href="mailto:${t}">${t}</a>` : t; };
 const rowName = (r) => (r.t === 'car' ? `${r.n} ${r.h <= 24 ? (r.h <= 6 ? 6 : r.h <= 12 ? 12 : 24) + '時間まで' : r.f + '日' + (r.x ? 'と' + r.x + '時間' : '')}` : r.t === 'opt' ? r.n + (r.D > 1 ? `（${r.D}日）` : '') : { wd: `HARU 平日${r.k}泊`, we: `HARU 休前日${r.k}泊`, cl: 'HARU 清掃料', pk: `2台目の駐車 ${r.k}泊` }[r.t]);
@@ -113,24 +116,34 @@ const logHtml = (l) => l.map((m) => (m.r === 'x' ? `<p class="x">${XT[m.t] || ''
 const setChat = (r) => { const i = S.ch.findIndex((c) => c.id === r.m.id); if (i < 0) S.ch.unshift(r.m); else S.ch[i] = r.m; badge(); if (tab === 'ct') view(); };
 const chatHead = (c) => `${cst(c)}<dl style="margin-top:6px">${c.tel ? row('連絡先', esc(c.tel)) : ''}${row('お客様番号', c.no)}${row('言語・端末', [LN[c.lang], c.dev, country(c.cc)].filter(Boolean).map(esc).join('・'))}${row('最初の会話', when(c.at))}</dl><div class="bts" style="margin-bottom:12px">${c.flag ? '<button class="bt s" data-cd="flag0">対応済みにする</button>' : '<button class="bt s" data-cd="flag1">⚑ フラグを立てる</button>'}${c.mode === 'staff' ? '<button class="bt s" data-cd="toai">AIに戻す</button>' : ''}<button class="bt s r" data-cd="chdel">会話を削除</button></div>`;
 const openChat = async (id) => { const r = await api('chat', { id }); CC = id; setChat(r); dlg(esc(cname(r.m)), `<div id="ci">${chatHead(r.m)}</div><div class="log" id="cl" data-n="${r.msg.length}">${logHtml(r.msg)}</div>`, `<textarea id="cr" maxlength="1000" aria-label="返事" placeholder="返事を書く（送るとAIは止まり、スタッフの対応になります）"></textarea><button class="bt f" data-x="reply">送る</button>`); $('dg').dataset.id = 'chat'; const b = $('dg').querySelector('.db'); b.scrollTop = b.scrollHeight; };
-const chatUp = (r) => { if (!$('dg').open || CC !== r.m.id || !$('cl')) return; $('ci').innerHTML = chatHead(r.m); const n = r.msg.length, more = n !== +$('cl').dataset.n; if (more) { $('cl').innerHTML = logHtml(r.msg); $('cl').dataset.n = n; const b = $('dg').querySelector('.db'); b.scrollTop = b.scrollHeight; } };
+const chatUp = (r) => { if (!SH.on || CC !== r.m.id || !$('cl')) return; $('ci').innerHTML = chatHead(r.m); const n = r.msg.length, more = n !== +$('cl').dataset.n; if (more) { $('cl').innerHTML = logHtml(r.msg); $('cl').dataset.n = n; const b = $('dg').querySelector('.db'); b.scrollTop = b.scrollHeight; } };
 /* 開いている間は、新しい会話を自動で取り込む */
 let tick = 0;
-setInterval(async () => { if (!S || document.hidden) return; tick++; try { if ($('dg').open && $('cl')) { const id = CC, r = await api('chat', { id }); if (CC === id) { setChat(r); chatUp(r); } } else if (tick % 4 === 0) { const { ch } = await api('chats'); S.ch = ch; badge(); if (tab === 'ct') { const y = scrollY; view(); scrollTo(0, y); } } } catch {} }, 5000);
+setInterval(async () => { if (!S || document.hidden) return; tick++; try { if (SH.on && $('cl')) { const id = CC, r = await api('chat', { id }); if (CC === id) { setChat(r); chatUp(r); } } else if (tick % 4 === 0) { const { ch } = await api('chats'); S.ch = ch; badge(); if (tab === 'ct') { const y = scrollY; view(); scrollTo(0, y); } } } catch {} }, 5000);
 
 /* ---------- 料金・空き ---------- */
-V.ry = () => {
-  const I = ui.it, H = I === 'haru', c = S.cfg.cars.find((x) => x.id === I), U = use(), f = ui.m + '-01', D = []; if (!H && !c) { ui.it = 'haru'; return V.ry(); } for (let d = f; d.startsWith(ui.m); d = dadd(d, 1)) D.push(d);
-  const n = ui.sel.size;
-  return `<h1>料金・空き</h1><p class="hp" style="margin:4px 0 12px">日付を押して選び、下の「料金・受付を変える」で変更します。赤い金額は、その日だけ変えた料金です。</p><div class="ch">${[['haru', '民泊HARU'], ...S.cfg.cars.map((x) => [x.id, x.n])].map(([i, t]) => `<button data-it="${i}" aria-pressed="${i === I}">${esc(t)}</button>`).join('')}</div>
-<div class="cm"><button data-mm="-1" aria-label="前の月">‹</button><b>${+ui.m.slice(0, 4)}年${+ui.m.slice(5)}月</b><button data-mm="1" aria-label="次の月">›</button></div><div class="cg">${[...W].map((w, i) => `<span class="d${i}">${w}</span>`).join('')}${'<i></i>'.repeat(ddow(f))}${D.map((d) => { const o = S.ov[I]?.[d], p = H ? haruDay(S.cfg, S.ov, d) : carDay(c, S.ov, d).d1, l = leftOf(S.cfg, S.ov, U, I, d), t = U[I]?.[d] || 0; return `<button data-d="${d}" class="${o && Object.keys(o).some((k) => k !== 'x' && k !== 's') ? 'ov' : ''} ${o?.x ? 'x' : ''}" aria-pressed="${ui.sel.has(d)}"${d < S.today ? ' disabled' : ''}><b class="${isHoliday(d) ? 'd0' : 'd' + ddow(d)}">${+d.slice(8)}</b><small>${num(p)}</small><small>${o?.x ? '停止' : t && l < 1 ? '予約' : H ? '空き' : `残${l}`}</small></button>`; }).join('')}</div>
-<div class="qs">${[['all', 'この月すべて'], ['wd', '平日'], ['we', '金・土'], ['su', '日・祝'], ['no', '選択を解除']].map(([k, t]) => `<button class="bt s" data-q="${k}">${t}</button>`).join('')}</div><p class="hp">${H ? '金額は1泊の料金です。' : '金額は24時間の料金です。'}月を変えても、選んだ日は残ります。通常料金は「${H ? '民泊' : '車種'}」で変えられます。</p>${n ? `<div class="bar"><div><p>${n}日を選択中</p><button class="bt f" data-x="price">料金・受付を変える</button></div></div>` : ''}`;
+const mAdd = (m, n) => { const [y, k] = m.split('-').map(Number), t = y * 12 + k - 1 + n; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`; }, mName = (m) => `${+m.slice(0, 4)}年${+m.slice(5)}月`;
+const mCan = (n) => { const m = mAdd(ui.m, n); return m >= S.today.slice(0, 7) && m <= mAdd(S.today.slice(0, 7), 24); };
+const grid = (m) => {
+  const I = ui.it, H = I === 'haru', c = S.cfg.cars.find((x) => x.id === I), U = use(), f = m + '-01', D = []; for (let d = f; d.startsWith(m); d = dadd(d, 1)) D.push(d);
+  return `<div class="cg">${[...W].map((w, i) => `<span class="d${i}">${w}</span>`).join('')}${'<i></i>'.repeat(ddow(f))}${D.map((d) => { const o = S.ov[I]?.[d], p = H ? haruDay(S.cfg, S.ov, d) : carDay(c, S.ov, d).d1, l = leftOf(S.cfg, S.ov, U, I, d), t = U[I]?.[d] || 0; return `<button data-d="${d}" class="${o && Object.keys(o).some((k) => k !== 'x' && k !== 's') ? 'ov' : ''} ${o?.x ? 'x' : ''}" aria-pressed="${ui.sel.has(d)}"${d < S.today ? ' disabled' : ''}><b class="${isHoliday(d) ? 'd0' : 'd' + ddow(d)}">${+d.slice(8)}</b><small>${num(p)}</small><small>${o?.x ? '停止' : t && l < 1 ? '予約' : H ? '空き' : `残${l}`}</small></button>`; }).join('')}</div>`;
 };
+let PG = null;
+V.ry = () => {
+  const I = ui.it, H = I === 'haru'; if (!H && !S.cfg.cars.some((x) => x.id === I)) { ui.it = 'haru'; return V.ry(); }
+  return `<h1>料金・空き</h1><p class="hp" style="margin:4px 0 12px">日付を押して選び、下の「料金・受付を変える」で変更します。赤い金額は、その日だけ変えた料金です。</p><div class="ch">${[['haru', '民泊HARU'], ...S.cfg.cars.map((x) => [x.id, x.n])].map(([i, t]) => `<button data-it="${i}" aria-pressed="${i === I}">${esc(t)}</button>`).join('')}</div>
+<div class="cm"><button data-mm="-1" aria-label="前の月">‹</button><b id="mt" aria-live="polite"></b><button data-mm="1" aria-label="次の月">›</button></div><div class="cw" id="cw"><div class="cx"></div></div>
+<div class="qs">${[['all', 'この月すべて'], ['wd', '平日'], ['we', '金・土'], ['su', '日・祝'], ['no', '選択を解除']].map(([k, t]) => `<button class="bt s" data-q="${k}">${t}</button>`).join('')}</div><p class="hp">${H ? '金額は1泊の料金です。' : '金額は24時間の料金です。'}横にスワイプすると月が変わり、選んだ日はそのまま残ります。通常料金は「${H ? '民泊' : '車種'}」で変えられます。</p>`;
+};
+const mHead = () => { $('mt').textContent = mName(ui.m); document.querySelectorAll('[data-mm]').forEach((b) => (b.disabled = !mCan(+b.dataset.mm))); };
+V.ry.after = () => { mHead(); PG = pager($('cw'), { html: (n) => grid(mAdd(ui.m, n)), can: mCan, moved: (n) => { ui.m = mAdd(ui.m, n); mHead(); } }); selDraw(); };
+/* 選んだ印と下のバーだけを書き換える（画面全体は作り直さない） */
+const selDraw = () => { document.querySelectorAll('#cw [data-d]').forEach((b) => b.setAttribute('aria-pressed', ui.sel.has(b.dataset.d))); const n = ui.sel.size, b = $('sb'); if (!n) return b?.remove(); if (b) b.querySelector('p').textContent = `${n}日を選択中`; else $('mn').insertAdjacentHTML('beforeend', `<div class="bar" id="sb"><div><p>${n}日を選択中</p><button class="bt f" data-x="price">料金・受付を変える</button></div></div>`); };
 const priceDlg = () => {
   const H = ui.it === 'haru', c = S.cfg.cars.find((x) => x.id === ui.it), ds = [...ui.sel].sort(), val = (k) => { const v = new Set(ds.map((d) => (H ? haruDay(S.cfg, S.ov, d) : carDay(c, S.ov, d)[k]))); return v.size === 1 ? num([...v][0]) : 'ばらばら'; }, F = (k, t) => `<label class="f y" data-u="円"><span>${t}</span><input type="number" inputmode="numeric" min="0" data-k="${k}" placeholder="今：${val(k)}"></label>`, xs = ds.filter((d) => S.ov[ui.it]?.[d]?.x).length;
   dlg(`${esc(carName(ui.it))}・${ds.length === 1 ? jd(ds[0]) : ds.length + '日分'}`, `${H ? F('p', '1泊の料金') : `${F('d1', '24時間')}<details><summary>ほかの時間の料金も変える</summary><div class="g2">${F('h6', '6時間まで')}${F('h12', '12時間まで')}${F('dx', '追加1日')}${F('hx', '超過1時間')}</div></details><label class="f y" data-u="台"><span>貸せる台数</span><input type="number" inputmode="numeric" min="0" max="50" data-k="s" placeholder="今：${(() => { const v = new Set(ds.map((d) => S.ov[ui.it]?.[d]?.s ?? c.stock)); return v.size === 1 ? [...v][0] : 'ばらばら'; })()}"></label>`}<label class="f"><span>予約の受付</span><select id="px"><option value="">変えない（今：${xs === 0 ? '受付中' : xs === ds.length ? '停止中' : '混在'}）</option><option value="0">受け付ける</option><option value="1">止める（×にする）</option></select></label><p class="hp">空欄のところは変わりません。すでに入っている予約の金額も変わりません。</p>`, `<button class="bt" data-x="preset">通常料金に戻す</button><button class="bt f" data-x="psave">保存</button>`);
 };
-const psave = async (reset) => { const set = {}; document.querySelectorAll('#dg [data-k]').forEach((e) => { if (e.value !== '') set[e.dataset.k] = e.value; }); if ($('px').value) set.x = +$('px').value; if (!reset && !Object.keys(set).length) return toast('変える金額を入れてください。', 1); const r = await api('cal', { item: ui.it, dates: [...ui.sel], ...(reset ? { reset: 1 } : { set }) }); S.ov = r.ov; ui.sel.clear(); $('dg').close(); view(); toast(reset ? '通常料金に戻しました' : 'ホームページに反映しました'); };
+const psave = async (reset) => { const set = {}; document.querySelectorAll('#dg [data-k]').forEach((e) => { if (e.value !== '') set[e.dataset.k] = e.value; }); if ($('px').value) set.x = +$('px').value; if (!reset && !Object.keys(set).length) return toast('変える金額を入れてください。', 1); const r = await api('cal', { item: ui.it, dates: [...ui.sel], ...(reset ? { reset: 1 } : { set }) }); S.ov = r.ov; ui.sel.clear(); SH.shut(); view(); toast(reset ? '通常料金に戻しました' : 'ホームページに反映しました'); };
 
 /* ---------- 写真 ---------- */
 const shrink = async (file) => {
@@ -149,7 +162,7 @@ let E = null, EI = -1;
 const Y = (k, t, v, u = '円') => `<label class="f y" data-u="${u}"><span>${t}</span><input type="number" inputmode="numeric" min="0" data-p="${k}" value="${v ?? ''}"></label>`;
 const carDlg = (i) => { EI = i; E = i < 0 ? { n: '', t: '', s: 5, ph: '', h6: '', h12: '', d1: '', dx: '', hx: '', stock: 1, on: 1, l: {} } : clone(S.cfg.cars[i]); carDraw(); };
 const carDraw = () => dlg(EI < 0 ? '車を追加' : '車を変更', `<div class="cd" style="padding:0;text-align:center">${E.ph ? `<img src="${esc(E.ph)}" alt="" style="max-width:100%;height:150px;object-fit:contain;display:block;margin:0 auto 8px">` : ''}${up(E.ph ? '写真を変える' : '写真を選ぶ', 'car')}</div><label class="f"><span>車の名前</span><input data-p="n" maxlength="60" value="${esc(E.n)}"></label><label class="f"><span>紹介文</span><textarea data-p="t" maxlength="300">${esc(E.t)}</textarea></label><div class="g2">${Y('s', '定員', E.s, '人')}${Y('stock', '台数', E.stock, '台')}</div><span class="lb" style="font-size:17px;margin:4px 0 8px">通常料金（税込）</span><div class="g2">${Y('h6', '6時間まで', E.h6)}${Y('h12', '12時間まで', E.h12)}${Y('d1', '24時間まで', E.d1)}${Y('dx', '追加1日', E.dx)}${Y('hx', '超過1時間', E.hx)}</div><label class="ck"><input type="checkbox" data-p="on"${E.on ? ' checked' : ''}>ホームページに出す</label>${lang(E.l, '', [['n', '名前'], ['t', '紹介文']]).replaceAll('data-p=".', 'data-p="')}<p class="er" id="ce" role="alert"></p>`, `${EI >= 0 ? '<button class="bt r" data-x="cdel">削除</button>' : ''}<button class="bt f" data-x="csave">保存</button>`);
-const csave = async () => { const m = !E.n.trim() ? '車の名前を入れてください。' : ['h6', 'h12', 'd1', 'dx', 'hx'].some((k) => E[k] === '' || E[k] == null) ? '料金をすべて入れてください。' : !E.ph ? '写真を選んでください。' : ''; if (m) { $('ce').textContent = m; $('ce').scrollIntoView({ block: 'center' }); return; } const c = clone(S.cfg); if (EI < 0) c.cars.push(E); else c.cars[EI] = E; await saveCfg(c); $('dg').close(); view(); };
+const csave = async () => { const m = !E.n.trim() ? '車の名前を入れてください。' : ['h6', 'h12', 'd1', 'dx', 'hx'].some((k) => E[k] === '' || E[k] == null) ? '料金をすべて入れてください。' : !E.ph ? '写真を選んでください。' : ''; if (m) { $('ce').textContent = m; $('ce').scrollIntoView({ block: 'center' }); return; } const c = clone(S.cfg); if (EI < 0) c.cars.push(E); else c.cars[EI] = E; await saveCfg(c); SH.shut(); view(); };
 
 /* ---------- 民泊・設定（下の保存ボタンでまとめて保存） ---------- */
 const M = () => (dirty ||= null) || S.cfg, touch = () => { if (!dirty) { dirty = clone(S.cfg); } return dirty; };
@@ -164,6 +177,7 @@ const setPath = (o, p, v) => { const k = p.split('.'), l = k.pop(); for (const x
 
 /* ---------- 操作 ---------- */
 const onInput = (e) => {
+  if ($('dg').contains(e.target)) typed = true;
   const t = e.target, p = t.dataset?.p;
   if (p) { const v = t.type === 'checkbox' ? (t.checked ? 1 : 0) : t.type === 'number' ? (t.value === '' ? (p.startsWith('svc') ? null : '') : +t.value) : t.value; if ($('dg').contains(t)) setPath(E, p, v); else { setPath(touch(), p, v); showBar(); } }
   if (t.dataset?.hol) { const s = touch().set, n = +t.dataset.hol; s.hol = t.checked ? [...s.hol, n].sort() : s.hol.filter((x) => x !== n); showBar(); }
@@ -171,26 +185,26 @@ const onInput = (e) => {
 document.addEventListener('input', onInput);
 document.addEventListener('change', async (e) => {
   const t = e.target, k = t.dataset?.up; if (!k || !t.files.length) return; const fs = [...t.files];
-  await run(null, async () => { for (const f of fs) { const p = await upload(f); if (k === 'car') { E.ph = p.u; carDraw(); } else if (k === 'main') touch().haru.ph = p.u; else touch().haru.rooms[+k.slice(4)].p.push({ ...p, c: '' }); } toast(k === 'car' ? '写真を入れました。保存を押すと反映します' : '写真を入れました。保存を押すと反映します'); });
+  await run(null, async () => { for (const f of fs) { const p = await upload(f); if (k === 'car') { E.ph = p.u; carDraw(); typed = true; } else if (k === 'main') touch().haru.ph = p.u; else touch().haru.rooms[+k.slice(4)].p.push({ ...p, c: '' }); } toast(k === 'car' ? '写真を入れました。保存を押すと反映します' : '写真を入れました。保存を押すと反映します'); });
   t.value = ''; if (k !== 'car') keepView();
 });
 const keepView = () => { const y = scrollY; view(); scrollTo(0, y); };
 const X = {
   out: async () => { if (dirty && !confirm('保存していない変更があります。ログアウトしますか？')) return; dirty = null; await api('logout'); S = null; login(); },
-  close: () => $('dg').close(), new: () => form(null, { id: 'haru', d: S.today }),
+  close: () => SH.ask(), new: () => form(null, { id: 'haru', d: S.today }),
   edit: () => form(S.bk.find((b) => b.id === $('dg').dataset.id)), bsave: () => bsave(), price: priceDlg, psave: () => psave(), preset: () => psave(1), csave,
-  cdel: async () => { const c = S.cfg.cars[EI]; if (S.bk.some((b) => b.car?.id === c.id && live(b) && b.car.d2 >= S.today)) return toast('これからの予約が入っているため削除できません。「ホームページに出す」を外してください。', 1); if (!confirm(`「${c.n}」を削除しますか？ 元に戻せません。`)) return; const n = clone(S.cfg); n.cars.splice(EI, 1); await saveCfg(n, '削除しました'); $('dg').close(); view(); },
+  cdel: async () => { const c = S.cfg.cars[EI]; if (S.bk.some((b) => b.car?.id === c.id && live(b) && b.car.d2 >= S.today)) return toast('これからの予約が入っているため削除できません。「ホームページに出す」を外してください。', 1); if (!confirm(`「${c.n}」を削除しますか？ 元に戻せません。`)) return; const n = clone(S.cfg); n.cars.splice(EI, 1); await saveCfg(n, '削除しました'); SH.shut(); view(); },
   undo: () => { dirty = null; keepView(); }, allsave: async () => { await saveCfg(dirty); keepView(); },
-  reply: async () => { const t = $('cr').value.trim(); if (!t) return toast('返事を書いてください。', 1); const r = await api('reply', { id: CC, t }); $('cr').value = ''; setChat(r); chatUp(r); toast('お客様の画面に送りました'); },
+  reply: async () => { const t = $('cr').value.trim(); if (!t) return toast('返事を書いてください。', 1); const r = await api('reply', { id: CC, t }); $('cr').value = ''; typed = false; setChat(r); chatUp(r); toast('お客様の画面に送りました'); },
   room: () => { touch().haru.rooms.push({ n: '新しい場所', p: [] }); keepView(); }, opt: () => { touch().opts.push({ n: '', p: 0, u: '1回', d: 0, q: 0, fl: 0, l: {} }); keepView(); }, svc: () => { touch().svc.push({ n: '', u: '1件', p: null, l: {} }); keepView(); },
 };
 document.addEventListener('click', (e) => {
-  const b = e.target.closest('button'); if (e.target === $('dg')) return $('dg').close(); if (!b || !S) return; const d = b.dataset;
+  const b = e.target.closest('button'); if (e.target === $('dg')) return SH.ask(); if (!b || !S) return; const d = b.dataset;
   if (d.x) return run(b, () => X[d.x]());
   if (d.tab) return go(d.tab);
   if (d.cf) { ui.cf = d.cf; return view(); }
   if (d.chat) return run(b, () => openChat(d.chat));
-  if (d.cd) return run(b, async () => { if (d.cd === 'chdel') { if (!confirm('この会話を削除しますか？ 元に戻せません。')) return; await api('chdel', { id: CC }); S.ch = S.ch.filter((c) => c.id !== CC); $('dg').close(); badge(); view(); return toast('削除しました'); } const r = d.cd === 'toai' ? await api('toai', { id: CC }) : await api('flag', { id: CC, on: d.cd === 'flag1' }); setChat(r); chatUp(r); });
+  if (d.cd) return run(b, async () => { if (d.cd === 'chdel') { if (!confirm('この会話を削除しますか？ 元に戻せません。')) return; await api('chdel', { id: CC }); S.ch = S.ch.filter((c) => c.id !== CC); SH.shut(); badge(); view(); return toast('削除しました'); } const r = d.cd === 'toai' ? await api('toai', { id: CC }) : await api('flag', { id: CC, on: d.cd === 'flag1' }); setChat(r); chatUp(r); });
   if (d.v) { ui.v = d.v; return view(); }
   if (d.flt) { ui.v = 'li'; ui.flt = d.flt; return view(); }
   if (d.mv) { ui.from = +d.mv ? dadd(ui.from, +d.mv) : dadd(S.today, -1); return view(); }
@@ -198,9 +212,9 @@ document.addEventListener('click', (e) => {
   if (d.add) { const [id, day] = d.add.split('|'); return form(null, { id, d: day }); }
   if (d.st) return run(b, async () => { const q = JSON.parse(d.st), id = $('dg').dataset.id; if (q.note) q.note = $('nt').value; if (q.st === 'cancel' && !confirm('この予約をキャンセルにしますか？ 空きカレンダーは空きに戻ります。')) return; let r; try { r = await api('state', { id, ...q }); } catch (x) { if (x.e !== 'full' || !confirm(`${jd(x.d)} は、もう空きがありません。重ねて登録しますか？`)) { if (x.e === 'full') return; throw x; } r = await api('state', { id, ...q, force: 1 }); } put(r.bk); draw(); detail(id); toast('保存しました'); });
   if (d.it) { ui.it = d.it; ui.sel.clear(); return keepView(); }
-  if (d.mm) { const [y, m] = ui.m.split('-').map(Number), t = y * 12 + m - 1 + +d.mm; ui.m = `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`; return keepView(); }
-  if (d.d) { ui.sel.has(d.d) ? ui.sel.delete(d.d) : ui.sel.add(d.d); return keepView(); }
-  if (d.q) { if (d.q === 'no') ui.sel.clear(); else for (let x = ui.m + '-01'; x.startsWith(ui.m); x = dadd(x, 1)) { const w = ddow(x), h = isHoliday(x); if (x >= S.today && (d.q === 'all' || (d.q === 'we' && (w === 5 || w === 6)) || (d.q === 'su' && (w === 0 || h)) || (d.q === 'wd' && w > 0 && w < 5 && !h))) ui.sel.add(x); } return keepView(); }
+  if (d.mm) return PG.go(+d.mm);
+  if (d.d) { ui.sel.has(d.d) ? ui.sel.delete(d.d) : ui.sel.add(d.d); return selDraw(); }
+  if (d.q) { if (d.q === 'no') ui.sel.clear(); else for (let x = ui.m + '-01'; x.startsWith(ui.m); x = dadd(x, 1)) { const w = ddow(x), h = isHoliday(x); if (x >= S.today && (d.q === 'all' || (d.q === 'we' && (w === 5 || w === 6)) || (d.q === 'su' && (w === 0 || h)) || (d.q === 'wd' && w > 0 && w < 5 && !h))) ui.sel.add(x); } return selDraw(); }
   if (d.car) return carDlg(+d.car);
   if (d.goc) { const g = d.goc; if (dirty && !confirm('保存していない変更があります。保存せずに移動しますか？')) return; dirty = null; ui.it = g; tab = 'ry'; ui.sel.clear(); draw(); return scrollTo(0, 0); }
   if (d.mvc) return run(b, async () => { const [i, n] = d.mvc.split(',').map(Number), c = clone(S.cfg); [c.cars[i], c.cars[i + n]] = [c.cars[i + n], c.cars[i]]; await saveCfg(c, '並びを変えました'); keepView(); });
@@ -210,5 +224,5 @@ document.addEventListener('click', (e) => {
   if (d.del) { const [k, i] = d.del.split('.'); touch()[k].splice(+i, 1); return keepView(); }
 });
 /* 開いたままのとき、戻ってきたら新しい予約を取り込む */
-document.addEventListener('visibilitychange', async () => { if (document.hidden || !S || dirty || $('dg').open || ui.sel.size) return; try { S = await api('load'); draw(); } catch {} });
+document.addEventListener('visibilitychange', async () => { if (document.hidden || !S || dirty || SH.on || ui.sel.size) return; try { S = await api('load'); draw(); } catch {} });
 start().catch((e) => { if (e.e !== 'auth') { login(); $('le').textContent = e.m || ''; } });

@@ -17,7 +17,7 @@
 | 場所 | 内容 |
 | --- | --- |
 | `public/index.html` `zh/` `en/` `ko/` `app.js` | ホームページ |
-| `public/admin/` | 管理画面 |
+| `public/admin/` | 管理画面（`feel.js` は、ばねの動き・下から出る画面・月の横スワイプ） |
 | `public/pay/` | 支払い・予約内容の画面 |
 | `api/index.mjs` | 予約・管理のサーバー（Vercel） |
 | `lib/rules.mjs` | 料金と空きの計算。`public/rules.js` と `public/app.js` にも同じものが入っているので、変えるときは3つとも直す |
