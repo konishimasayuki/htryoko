@@ -1,8 +1,22 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "htryoko",
+  "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
   "assets": {
-    "directory": "./public"
-  }
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "ai": {
+    "binding": "AI"
+  },
+  "ratelimits": [
+    {
+      "name": "LIMIT",
+      "namespace_id": "20271",
+      "simple": { "limit": 12, "period": 60 }
+    }
+  ],
+  "observability": { "enabled": true }
 }
