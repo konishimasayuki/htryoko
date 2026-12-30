@@ -11,12 +11,5 @@
   "ai": {
     "binding": "AI"
   },
-  "ratelimits": [
-    {
-      "name": "LIMIT",
-      "namespace_id": "20271",
-      "simple": { "limit": 12, "period": 60 }
-    }
-  ],
   "observability": { "enabled": true }
 }

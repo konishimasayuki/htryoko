@@ -1,5 +1,7 @@
-/* HT旅の予約・管理のサーバー（Vercel）。/api/data /api/book /api/bk /api/pay /api/photo /api/admin */
+/* HT旅の予約・管理のサーバー（Vercel）。/api/data /api/book /api/bk /api/pay /api/photo /api/chat /api/talk /api/call /api/admin */
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { ask, chatAdmin, chatPublic, chats, ticket } from '../lib/chat.mjs';
+import { demoBookings } from '../lib/demo.mjs';
 import { DEF } from '../lib/defaults.mjs';
 import { K, cmd, limit, locked } from '../lib/store.mjs';
 import { carHours, carQuote, dadd, dnum, dstr, fullDays, haruQuote, isDate, jstToday, needAsk, spans } from '../lib/rules.mjs';
@@ -24,8 +26,8 @@ const useOf = (occ, now = Date.now(), skip) => {
 const base = async () => { const [c, v, o] = await cmd('MGET', K.cfg, K.ov, K.occ); return { cfg: par(c, null) || structuredClone(DEF), ov: par(v, {}), occ: par(o, []) }; };
 const allBk = async () => { const r = (await cmd('HGETALL', K.bk)) || []; const l = []; for (let i = 1; i < r.length; i += 2) { const b = par(r[i]); if (b) l.push(b); } return l; };
 /* 予約を書いたら、空き計算用の一覧も作り直す（ずれを残さない） */
-const putBk = async (b) => {
-  await cmd('HSET', K.bk, b.id, JSON.stringify(b));
+const putBk = async (...l) => { await cmd('HSET', K.bk, ...l.flatMap((b) => [b.id, JSON.stringify(b)])); await remake(); };
+const remake = async () => {
   const from = dadd(jstToday(), -40), occ = [];
   for (const x of await allBk()) if (active(x)) for (const s of spans(x)) if (s.z >= from) occ.push({ b: x.id, ...s, ...(x.st === 'hold' ? { e: x.exp } : {}) });
   await cmd('SET', K.occ, JSON.stringify(occ));
@@ -63,11 +65,25 @@ const priced = (cfg, ov, o) => {
 const newId = () => { const A = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'; return `HT${jstToday().slice(2).replaceAll('-', '')}-${[...randomBytes(4)].map((b) => A[b % A.length]).join('')}`; };
 const VIA = ['電話', 'メール', 'LINE', 'WeChat', 'WhatsApp'];
 
+/* デモ予約：最初の1回だけ、2027年1月31日まで半分くらい埋める。管理画面の「設定」でまとめて消せる */
+const seed = async () => {
+  if (!(await cmd('SET', K.demo, '1', 'NX'))) return false;
+  try {
+    await locked(async () => {
+      const { cfg, ov, occ } = await base(), use = useOf(occ), now = Date.now();
+      const l = demoBookings(cfg, ov, use, jstToday(), '2027-01-31').map((b) => ({ id: newId(), t: randomBytes(16).toString('hex'), at: now, src: 'demo', ...b, ...priced(cfg, ov, b) }));
+      if (l.length) await putBk(...l);
+    });
+  } catch (e) { await cmd('DEL', K.demo); throw e; }
+  return true;
+};
+
 /* ---------- お客様側 ---------- */
 async function data(url) {
   const js = url.searchParams.has('js');
   let out = null;
   try {
+    await seed();
     const { cfg, ov, occ } = await base(), today = jstToday(), o2 = {};
     for (const i in ov) { o2[i] = {}; for (const d in ov[i]) if (d >= today) o2[i][d] = ov[i][d]; }
     out = { cfg: { ...cfg, cars: cfg.cars.filter((c) => c.on) }, ov: o2, use: useOf(occ) };
@@ -108,7 +124,7 @@ const paid = (id, by) => locked(async () => {
 
 /* ---------- 管理側 ---------- */
 const hash = (pw, salt) => scryptSync(pw, salt, 32).toString('hex');
-const account = async () => par(await cmd('GET', K.auth)) || { id: process.env.ADMIN_ID || 'z', pw: process.env.ADMIN_PASSWORD || 'z', v: '0', first: !process.env.ADMIN_PASSWORD };
+const account = async () => par(await cmd('GET', K.auth)) || { id: process.env.ADMIN_ID || 'z', pw: process.env.ADMIN_PASSWORD || 'z', v: '0' };
 const checkPw = (a, pw) => (a.hash ? same(a.hash, hash(pw, a.salt)) : same(a.pw, pw));
 const cookie = (v, age) => ({ 'set-cookie': `ht_s=${v}; Path=/; Max-Age=${age}; HttpOnly; Secure; SameSite=Strict` });
 const PH = /^(\/img\/[a-z0-9]+\.jpg|\/api\/photo\?id=[a-f0-9]{24})$/;
@@ -145,7 +161,7 @@ async function admin(req, b, ip) {
   const [v, a] = await Promise.all([cmd('GET', K.ses(sha(tok))), account()]);
   if (v === null || String(v) !== a.v) throw new Bad(401, 'auth');
   if (b.a === 'logout') { await cmd('DEL', K.ses(sha(tok))); return json({ ok: 1 }, 200, cookie('', 0)); }
-  if (b.a === 'load') { const [d, l] = await Promise.all([base(), allBk()]); return json({ cfg: d.cfg, ov: d.ov, bk: l.map(({ t, ...x }) => x), today: jstToday(), first: !!a.first, id: a.id }); }
+  if (b.a === 'load') { await seed(); const [d, l, ch] = await Promise.all([base(), allBk(), chats()]); return json({ cfg: d.cfg, ov: d.ov, bk: l.map(({ t, ...x }) => x), today: jstToday(), id: a.id, ch }); }
   if (b.a === 'cfg') {
     const n = clean(b.cfg);
     return json({ cfg: await locked(async () => { const { cfg } = await base(); await cmd('SET', K.cfg, JSON.stringify(n)); const keep = photosIn(n); for (const i of photosIn(cfg)) if (!keep.has(i)) await cmd('DEL', K.img(i)); return n; }) });
@@ -204,6 +220,10 @@ async function admin(req, b, ip) {
     await cmd('SET', K.img(id), m[1]);
     return json({ u: '/api/photo?id=' + id });
   }
+  if (b.a === 'demodel') {
+    return json({ n: await locked(async () => { const l = (await allBk()).filter((x) => x.src === 'demo'); if (l.length) { await cmd('HDEL', K.bk, ...l.map((x) => x.id)); await remake(); } return l.length; }) });
+  }
+  if (['chats', 'chat', 'reply', 'flag', 'toai', 'chdel'].includes(b.a)) return json(await chatAdmin(b, Bad));
   if (b.a === 'pass') {
     if (!checkPw(a, String(b.cur ?? ''))) throw new Bad(403, 'cur');
     const id = str(b.id, 60), pw = String(b.pw ?? '');
@@ -225,6 +245,12 @@ async function handle(req) {
       const id = url.searchParams.get('id') || '', d = /^[a-f0-9]{24}$/.test(id) ? await cmd('GET', K.img(id)) : null;
       return d ? new Response(Buffer.from(d, 'base64'), { headers: { 'content-type': 'image/jpeg', 'x-content-type-options': 'nosniff', 'cache-control': 'public, max-age=31536000, s-maxage=31536000, immutable' } }) : json({ e: 'none' }, 404);
     }
+    if (f === 'ticket') return json({ ok: await ticket(url.searchParams.get('t')) });
+    if (f === 'ping') { /* 動作確認：データベースとAIにつながるか（5分に1回だけ実際に試す） */
+      const c = par(await cmd('GET', K.ping)); if (c) return json(c);
+      const t = Date.now(), a = await ask('ja', [{ role: 'user', content: '空港まで迎えに来てくれる？' }]), o = { db: 1, ai: a ? 1 : 0, ms: Date.now() - t, reply: a };
+      await cmd('SET', K.ping, JSON.stringify(o), 'EX', 300); return json(o);
+    }
     throw new Bad(404, 'none');
   }
   if (req.method !== 'POST') throw new Bad(405, 'method');
@@ -238,6 +264,7 @@ async function handle(req) {
   const b = par(raw);
   if (!b || typeof b !== 'object') throw new Bad(400, 'json');
   if (f === 'admin') return admin(req, b, ip);
+  if (['chat', 'talk', 'call'].includes(f)) return json(await chatPublic(f, b, req, ip, Bad));
   if (f === 'book') return json(await book(b, ip));
   if (f === 'bk') { const k = await mine(b.id, b.t); return json(view(k, (await base()).cfg)); }
   if (f === 'pay') { const k = await mine(b.id, b.t); if (k.how !== 'online') throw new Bad(409, 'state'); return json(view(await paid(k.id, 'demo'), (await base()).cfg)); }
