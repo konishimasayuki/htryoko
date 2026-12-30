@@ -1,27 +1,39 @@
-# 株式会社HT旅 ホームページ
+# HT旅 ホームページ・予約管理
 
-公開先：https://htryoko.ninjin-konishi.workers.dev
+- お客様用：https://htryoko.vercel.app （https://htryoko.ninjin-konishi.workers.dev でも同じ内容が見られます）
+- 管理画面：https://htryoko.vercel.app/admin/
 
-`main` にプッシュすると Cloudflare Workers が `public` フォルダを公開します。ビルドは不要です。
+`main` にプッシュすると、VercelとCloudflareの両方に自動で反映されます。
 
-- `public/index.html` … ページ本体（日本語）
-- `public/zh/` `public/en/` `public/ko/` … 中国語・英語・韓国語のページ（中身は同じ作り）
-- `public/app.js` … 料金・翻訳・動き（全言語で共通）
-- `public/img/` … 写真
-- `wrangler.jsonc` … Cloudflare の設定
+## ふだんの変更は管理画面で
 
-## 料金を変えるとき
+車種・写真・料金・日ごとの料金・受付停止・民泊の写真・オプション・予約は、管理画面で変えます。データはUpstash Redis（Vercelに連携済み。`ht:` で始まるキー）に入ります。
 
-`public/app.js` の先頭にある「料金はここだけ直せば」の数字を直します。全言語の料金表と申し込みフォームに反映されます。
+- ログインを変えると、暗号化してRedisに保存されます。忘れたときは、Upstashで `ht:auth` を消すと初期設定に戻ります。
+- `public/app.js` の中の料金は、データベースにつながらないときの予備です。
 
-## 文章を変えるとき
+## ファイル
 
-日本語の文を変えたら、`public/app.js` の `DIC`（言葉の表）の左側も同じ文に直し、右側の中国語・英語・韓国語も直します。
+| 場所 | 内容 |
+| --- | --- |
+| `public/index.html` `zh/` `en/` `ko/` `app.js` | ホームページ |
+| `public/admin/` | 管理画面 |
+| `public/pay/` | 支払い・予約内容の画面 |
+| `api/index.mjs` | 予約・管理のサーバー（Vercel） |
+| `lib/rules.mjs` | 料金と空きの計算。`public/rules.js` と `public/app.js` にも同じものが入っているので、変えるときは3つとも直す |
+| `lib/defaults.mjs` | 最初の内容 |
+| `src/worker.js` `src/knowledge.js` | AIチャット（Cloudflare） |
 
-## 本公開の前にすること
+## ネット事前決済
 
-- 仮の料金を本当の料金に直す
-- `<meta name="robots" content="noindex">` の行を、4つの `index.html` すべてから消す（検索に出すため）
+今はデモで、ボタンを押すと支払い済みになります（請求なし）。Stripeにつなぐときは、`api/index.mjs` の `paid` の前にCheckoutの作成と、支払い完了の通知（Webhook）を足します。`f === 'pay'` のデモ処理は必ず消してください。
+
+## 本公開の前に
+
+1. 管理画面のログインを変える
+2. 料金を本当の金額に直す
+3. 検索に出すため、`public/index.html` と `zh` `en` `ko` の `noindex` の行を消す
+4. ネット事前決済をStripeにつなぐ（つなぐまでは、管理画面の設定で外す）
 
 ## AIチャット（右下のキャラ）
 
