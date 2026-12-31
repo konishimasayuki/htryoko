@@ -4,7 +4,7 @@ import { ask, chatAdmin, chatPublic, chats, dropDemoChats, seedChats, ticket } f
 import { demoBookings } from '../lib/demo.mjs';
 import { DEF } from '../lib/defaults.mjs';
 import { K, cmd, limit, locked } from '../lib/store.mjs';
-import { carHours, carQuote, dadd, dnum, dstr, fullDays, haruQuote, isDate, jstToday, needAsk, spans } from '../lib/rules.mjs';
+import { carHours, carQuote, dadd, dnum, dstr, fullDays, hShort, haruQuote, house, isDate, jstToday, needAsk, spans } from '../lib/rules.mjs';
 
 const SITES = ['https://htryoko.ninjin-konishi.workers.dev'];
 const HOLD = 30 * 60e3;
@@ -23,7 +23,14 @@ const useOf = (occ, now = Date.now(), skip) => {
   for (const o of occ) { if ((o.e && o.e <= now) || o.b === skip) continue; for (let n = dnum(o.a); n <= dnum(o.z); n++) { const d = dstr(n); (u[o.i] ??= {})[d] = (u[o.i][d] || 0) + 1; } }
   return u;
 };
-const base = async () => { const [c, v, o] = await cmd('MGET', K.cfg, K.ov, K.occ); return { cfg: par(c, null) || structuredClone(DEF), ov: par(v, {}), occ: par(o, []) }; };
+/* 宿が1軒だけだった頃の保存内容を、今の形に直す。あとから用意した宿（DEF に足したもの）は一度だけ加える */
+const norm = (c) => {
+  if (!c) return structuredClone(DEF);
+  if (!c.houses) { const [a, ...r] = structuredClone(DEF.houses); c.houses = [{ ...a, ...c.haru }, ...r]; delete c.haru; }
+  else for (const h of DEF.houses) if (!(c.hs || []).includes(h.id) && !c.houses.some((x) => x.id === h.id)) c.houses.push(structuredClone(h));
+  return c;
+};
+const base = async () => { const [c, v, o] = await cmd('MGET', K.cfg, K.ov, K.occ); return { cfg: norm(par(c, null)), ov: par(v, {}), occ: par(o, []) }; };
 const allBk = async () => { const r = (await cmd('HGETALL', K.bk)) || []; const l = []; for (let i = 1; i < r.length; i += 2) { const b = par(r[i]); if (b) l.push(b); } return l; };
 /* 予約を書いたら、空き計算用の一覧も作り直す（ずれを残さない） */
 const putBk = async (...l) => { await cmd('HSET', K.bk, ...l.flatMap((b) => [b.id, JSON.stringify(b)])); await remake(); };
@@ -51,7 +58,9 @@ const order = (cfg, o, staff) => {
     if (!ok(o.haru.ci) || !isDate(o.haru.co)) throw new Bad(400, 'input');
     const n = dnum(o.haru.co) - dnum(o.haru.ci);
     if (n < 1 || n > 60) throw new Bad(400, 'input');
-    r.haru = { ci: o.haru.ci, co: o.haru.co, park: o.haru.park ? 1 : 0 };
+    const w = house(cfg, o.haru.id);
+    if (!w || (!w.on && !staff)) throw new Bad(400, 'input');
+    r.haru = { id: w.id, n: w.n, ci: o.haru.ci, co: o.haru.co, park: o.haru.park && w.park ? 1 : 0 };
   }
   if (!r.car && !r.haru) throw new Bad(400, 'input');
   return r;
@@ -59,7 +68,8 @@ const order = (cfg, o, staff) => {
 const priced = (cfg, ov, o) => {
   const rows = [], c = o.car && carQuote(cfg, ov, o.car), h = o.haru && haruQuote(cfg, ov, o.haru);
   if (c) { rows.push({ t: 'car', n: c.car.n, h: c.h, f: c.f, x: c.x, y: c.base }); for (const a of c.op) rows.push({ t: 'opt', n: a.o.n, D: a.o.d ? c.D : 1, y: a.y }); }
-  if (h) { if (h.wn) rows.push({ t: 'wd', k: h.wn, y: h.wy }); if (h.en) rows.push({ t: 'we', k: h.en, y: h.ey }); rows.push({ t: 'cl', y: h.cl }); if (h.pk) rows.push({ t: 'pk', k: h.n, y: h.pk }); }
+  const n = o.haru && hShort(house(cfg, o.haru.id));
+  if (h) { if (h.wn) rows.push({ t: 'wd', n, k: h.wn, y: h.wy }); if (h.en) rows.push({ t: 'we', n, k: h.en, y: h.ey }); rows.push({ t: 'cl', n, y: h.cl }); if (h.pk) rows.push({ t: 'pk', k: h.n, y: h.pk }); }
   return { rows, total: (c?.sum || 0) + (h?.sum || 0) };
 };
 const newId = () => { const A = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'; return `HT${jstToday().slice(2).replaceAll('-', '')}-${[...randomBytes(4)].map((b) => A[b % A.length]).join('')}`; };
@@ -68,6 +78,7 @@ const VIA = ['電話', 'メール', 'LINE', 'WeChat', 'WhatsApp'];
 /* デモ予約：最初の1回だけ、2027年1月31日まで半分くらい埋める。管理画面の「設定」でまとめて消せる */
 const seed = async () => {
   await seedChats();
+  await seedHouse('haru2');
   if (!(await cmd('SET', K.demo, '1', 'NX'))) return false;
   try {
     await locked(async () => {
@@ -79,6 +90,18 @@ const seed = async () => {
   return true;
 };
 
+/* あとから加えた宿にも、1回だけデモ予約を入れる */
+const seedHouse = async (i) => {
+  if (!(await cmd('SET', K.demoH(i), '1', 'NX'))) return;
+  try {
+    await locked(async () => {
+      const { cfg, ov, occ } = await base(); if (!house(cfg, i)) return;
+      const l = demoBookings(cfg, ov, useOf(occ), jstToday(), '2027-01-31', [i]).map((b) => ({ id: newId(), t: randomBytes(16).toString('hex'), at: Date.now(), src: 'demo', ...b, ...priced(cfg, ov, b) }));
+      if (l.length) await putBk(...l);
+    });
+  } catch (e) { await cmd('DEL', K.demoH(i)); throw e; }
+};
+
 /* ---------- お客様側 ---------- */
 async function data(url) {
   const js = url.searchParams.has('js');
@@ -87,7 +110,7 @@ async function data(url) {
     await seed();
     const { cfg, ov, occ } = await base(), today = jstToday(), o2 = {};
     for (const i in ov) { o2[i] = {}; for (const d in ov[i]) if (d >= today) o2[i][d] = ov[i][d]; }
-    out = { cfg: { ...cfg, cars: cfg.cars.filter((c) => c.on) }, ov: o2, use: useOf(occ) };
+    out = { cfg: { ...cfg, cars: cfg.cars.filter((c) => c.on), houses: cfg.houses.filter((h) => h.on) }, ov: o2, use: useOf(occ) };
   } catch (e) { console.error('data', e.message); if (!js) return json({ e: 'server' }, 503); }
   return js ? new Response(`self.HT_DATA=${JSON.stringify(out)}`, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' } }) : json(out);
 }
@@ -132,20 +155,23 @@ const PH = /^(\/img\/[a-z0-9]+\.jpg|\/api\/photo\?id=[a-f0-9]{24})$/;
 const ph = (u, d = '') => (PH.test(u) ? u : d);
 const tr = (l, keys) => { const r = {}; for (const g of ['zh', 'en', 'ko']) for (const k of keys) { const v = str(l?.[g]?.[k], 300); if (v) (r[g] ??= {})[k] = v; } return r; };
 const yen = (v) => int(v, 0, 9999999);
-const uid = (v) => (/^[a-z0-9]{2,16}$/.test(v) && v !== 'haru' ? v : 'x' + randomBytes(5).toString('hex'));
+const uid = (v) => (/^[a-z0-9]{2,16}$/.test(v) ? v : 'x' + randomBytes(5).toString('hex'));
 const clean = (c) => {
+  const lines = (v, n = 80) => (Array.isArray(v) ? v : []).map((x) => str(x, n)).filter(Boolean).slice(0, 12);
   const seen = new Set(), id = (v) => { let i = uid(v); while (seen.has(i)) i = uid(''); seen.add(i); return i; }, arr = (v, n) => (Array.isArray(v) ? v.slice(0, n) : []);
   const r = {
     cars: arr(c?.cars, 30).filter((x) => str(x?.n, 60)).map((x) => ({ id: id(x.id), n: str(x.n, 60), t: str(x.t, 300), s: int(x.s, 1, 60), ph: ph(x.ph), h6: yen(x.h6), h12: yen(x.h12), d1: yen(x.d1), dx: yen(x.dx), hx: yen(x.hx), stock: int(x.stock, 0, 50, 1), on: x.on ? 1 : 0, l: tr(x.l, ['n', 't']) })),
     opts: arr(c?.opts, 30).filter((x) => str(x?.n, 60)).map((x) => ({ id: id(x.id), n: str(x.n, 60), p: yen(x.p), u: str(x.u, 40), d: x.d ? 1 : 0, q: x.q ? 1 : 0, fl: x.fl ? 1 : 0, l: tr(x.l, ['n', 'u']) })),
-    haru: { wd: yen(c?.haru?.wd), we: yen(c?.haru?.we), clean: yen(c?.haru?.clean), park: yen(c?.haru?.park), cap: int(c?.haru?.cap, 0, 50), ph: ph(c?.haru?.ph, DEF.haru.ph), rooms: arr(c?.haru?.rooms, 20).filter((g) => str(g?.n, 40)).map((g) => ({ n: str(g.n, 40), p: arr(g.p, 40).filter((p) => ph(p?.u)).map((p) => ({ u: p.u, c: str(p.c, 80), w: int(p.w, 1, 6000, 560), h: int(p.h, 1, 6000, 420) })) })) },
+    houses: arr(c?.houses, 30).filter((x) => str(x?.n, 40)).map((x) => ({ id: id(x.id), n: str(x.n, 40), ar: str(x.ar, 20), on: x.on ? 1 : 0, h: str(x.h, 80), t: str(x.t, 500), st: lines(x.st), ac: lines(x.ac), ad: str(x.ad, 200), nt: str(x.nt, 300), eq: lines(x.eq, 200), wd: yen(x.wd), we: yen(x.we), clean: yen(x.clean), park: yen(x.park), cap: int(x.cap, 0, 50), ph: ph(x.ph), rooms: arr(x.rooms, 20).filter((g) => str(g?.n, 40)).map((g) => ({ n: str(g.n, 40), p: arr(g.p, 40).filter((p) => ph(p?.u)).map((p) => ({ u: p.u, c: str(p.c, 80), w: int(p.w, 1, 6000, 560), h: int(p.h, 1, 6000, 420) })) })), l: tr(x.l, ['n', 'h', 't', 'nt']) })),
+    hs: DEF.houses.map((h) => h.id),
     svc: arr(c?.svc, 30).filter((x) => str(x?.n, 60)).map((x) => ({ n: str(x.n, 60), u: str(x.u, 60), p: x.p === null || x.p === '' ? null : yen(x.p), l: tr(x.l, ['n', 'u']) })),
     set: { online: c?.set?.online ? 1 : 0, cash: c?.set?.cash ? 1 : 0, hol: arr(c?.set?.hol, 7).filter((n) => Number.isInteger(n) && n >= 0 && n < 7), cancel: str(c?.set?.cancel, 2000), open: int(c?.set?.open, 30, 730, 365), lead: int(c?.set?.lead, 0, 60, 1) },
   };
   if (!r.cars.some((x) => x.on)) throw new Bad(400, 'nocar');
+  if (!r.houses.some((x) => x.on)) throw new Bad(400, 'nohouse');
   return r;
 };
-const photosIn = (c) => new Set([...c.cars.map((x) => x.ph), c.haru.ph, ...c.haru.rooms.flatMap((g) => g.p.map((p) => p.u))].filter((u) => u.startsWith('/api/')).map((u) => u.slice(-24)));
+const photosIn = (c) => new Set([...c.cars.map((x) => x.ph), ...c.houses.flatMap((h) => [h.ph, ...h.rooms.flatMap((g) => g.p.map((p) => p.u))])].filter((u) => u.startsWith('/api/')).map((u) => u.slice(-24)));
 
 async function admin(req, b, ip) {
   if (b.a === 'login') {
@@ -169,14 +195,14 @@ async function admin(req, b, ip) {
   }
   if (b.a === 'cal') {
     return json({ ov: await locked(async () => {
-      const { cfg, ov } = await base(), it = b.item, c = cfg.cars.find((x) => x.id === it), lim = dadd(jstToday(), -62);
-      if (it !== 'haru' && !c) throw new Bad(400, 'input');
+      const { cfg, ov } = await base(), it = b.item, c = cfg.cars.find((x) => x.id === it), H = it && house(cfg, it), lim = dadd(jstToday(), -62);
+      if (!H && !c) throw new Bad(400, 'input');
       const m = (ov[it] ??= {}), days = (Array.isArray(b.dates) ? b.dates : []).filter(isDate).slice(0, 800);
       for (const d of days) {
         if (b.reset) { delete m[d]; continue; }
         const r = { ...m[d] };
-        for (const k of it === 'haru' ? ['p'] : ['h6', 'h12', 'd1', 'dx', 'hx']) if (b.set?.[k] !== undefined && b.set[k] !== '') r[k] = yen(b.set[k]);
-        if (it !== 'haru' && b.set?.s !== undefined && b.set.s !== '') r.s = int(b.set.s, 0, 50);
+        for (const k of H ? ['p'] : ['h6', 'h12', 'd1', 'dx', 'hx']) if (b.set?.[k] !== undefined && b.set[k] !== '') r[k] = yen(b.set[k]);
+        if (!H && b.set?.s !== undefined && b.set.s !== '') r.s = int(b.set.s, 0, 50);
         if (b.set?.x !== undefined) { if (b.set.x) r.x = 1; else delete r.x; }
         if (Object.keys(r).length) m[d] = r; else delete m[d];
       }

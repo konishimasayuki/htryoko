@@ -21,12 +21,16 @@ const holidays = (y) => {
 export const isHoliday = (s) => holidays(+s.slice(0, 4)).has(s);
 export const isEve = (s) => ddow(s) === 5 || ddow(s) === 6 || isHoliday(dadd(s, 1));
 
+/* 宿：予約の haru に入る id で探す（id がない古い予約は、最初の宿 HARU） */
+export const house = (cfg, id) => cfg.houses.find((h) => h.id === (id || 'haru'));
+export const isHouse = (cfg, id) => !!house(cfg, id) && !!id;
+export const hShort = (h) => (h?.n || 'HARU').replace(/^民泊/, '') || h.n;
 /* その日の料金：カレンダーで変えた日はその金額、なければ通常料金 */
-export const haruDay = (cfg, ov, d) => ov?.haru?.[d]?.p ?? (isEve(d) ? cfg.haru.we : cfg.haru.wd);
+export const haruDay = (cfg, ov, d, id = 'haru') => ov?.[id]?.[d]?.p ?? house(cfg, id)?.[isEve(d) ? 'we' : 'wd'] ?? 0;
 export const carDay = (car, ov, d) => { const o = ov?.[car.id]?.[d] || {}, r = {}; for (const k of ['h6', 'h12', 'd1', 'dx', 'hx']) r[k] = o[k] ?? car[k]; return r; };
 
 /* 空き：残りの数（受付停止の日は0） */
-export const stockOf = (cfg, ov, item, d) => { const o = ov?.[item]?.[d]; if (o?.x) return 0; return o?.s ?? (item === 'haru' ? 1 : cfg.cars.find((c) => c.id === item)?.stock ?? 0); };
+export const stockOf = (cfg, ov, item, d) => { const o = ov?.[item]?.[d]; if (o?.x) return 0; return o?.s ?? (house(cfg, item) ? 1 : cfg.cars.find((c) => c.id === item)?.stock ?? 0); };
 export const leftOf = (cfg, ov, use, item, d) => Math.max(0, stockOf(cfg, ov, item, d) - (use?.[item]?.[d] || 0));
 
 const hm = (t) => { const [h, m] = String(t).split(':'); return +h + +m / 60; };
@@ -40,16 +44,16 @@ export const carQuote = (cfg, ov, o) => {
   return { car, h, D, f, x, base, op, sum: base + op.reduce((a, b) => a + (b.y || 0), 0) };
 };
 export const haruQuote = (cfg, ov, o) => {
-  const n = dnum(o.co) - dnum(o.ci), r = { n, wn: 0, wy: 0, en: 0, ey: 0, cl: cfg.haru.clean, pk: o.park ? n * cfg.haru.park : 0 };
-  for (let i = 0; i < n; i++) { const d = dadd(o.ci, i), p = haruDay(cfg, ov, d); if (isEve(d)) { r.en++; r.ey += p; } else { r.wn++; r.wy += p; } }
+  const H = house(cfg, o.id) || { clean: 0, park: 0 }, n = dnum(o.co) - dnum(o.ci), r = { n, wn: 0, wy: 0, en: 0, ey: 0, cl: H.clean, pk: o.park ? n * H.park : 0 };
+  for (let i = 0; i < n; i++) { const d = dadd(o.ci, i), p = haruDay(cfg, ov, d, o.id); if (isEve(d)) { r.en++; r.ey += p; } else { r.wn++; r.wy += p; } }
   r.sum = r.wy + r.ey + r.cl + r.pk;
   return r;
 };
 /* 予約が使う日：車は受け取り日〜返却日、民泊はチェックイン〜チェックアウト前日 */
-export const spans = (o) => [...(o.car ? [{ i: o.car.id, a: o.car.d1, z: o.car.d2 }] : []), ...(o.haru ? [{ i: 'haru', a: o.haru.ci, z: dadd(o.haru.co, -1) }] : [])];
+export const spans = (o) => [...(o.car ? [{ i: o.car.id, a: o.car.d1, z: o.car.d2 }] : []), ...(o.haru ? [{ i: o.haru.id || 'haru', a: o.haru.ci, z: dadd(o.haru.co, -1) }] : [])];
 export const fullDays = (cfg, ov, use, o) => { const r = []; for (const s of spans(o)) for (let n = dnum(s.a); n <= dnum(s.z); n++) { const d = dstr(n); if (leftOf(cfg, ov, use, s.i, d) < 1) r.push({ i: s.i, d }); } return r; };
 /* スタッフの確認が必要な予約（この場合はネット決済で即確定にしない） */
 export const needAsk = (cfg, o) => {
   const P = o.ad + o.kd, c = o.car && cfg.cars.find((x) => x.id === o.car.id);
-  return { we: !!(c && (cfg.set.hol.includes(ddow(o.car.d1)) || cfg.set.hol.includes(ddow(o.car.d2)))), cap: !!(c && P > c.s), hcap: !!(o.haru && cfg.haru.cap && P > cfg.haru.cap) };
+  return { we: !!(c && (cfg.set.hol.includes(ddow(o.car.d1)) || cfg.set.hol.includes(ddow(o.car.d2)))), cap: !!(c && P > c.s), hcap: !!(o.haru && house(cfg, o.haru.id)?.cap && P > house(cfg, o.haru.id).cap) };
 };
