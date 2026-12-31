@@ -78,7 +78,7 @@ const VIA = ['電話', 'メール', 'LINE', 'WeChat', 'WhatsApp'];
 /* デモ予約：最初の1回だけ、2027年1月31日まで半分くらい埋める。管理画面の「設定」でまとめて消せる */
 const seed = async () => {
   await seedChats();
-  await seedHouse('haru2');
+  { const l = DEF.houses.slice(1).map((h) => h.id), d = await cmd('MGET', ...l.map(K.demoH)); for (let i = 0; i < l.length; i++) if (!d[i]) await seedHouse(l[i]); }
   if (!(await cmd('SET', K.demo, '1', 'NX'))) return false;
   try {
     await locked(async () => {
